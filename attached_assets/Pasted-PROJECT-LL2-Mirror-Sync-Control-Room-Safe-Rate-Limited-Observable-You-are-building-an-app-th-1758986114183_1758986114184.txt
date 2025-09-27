@@ -1,0 +1,278 @@
+PROJECT: LL2 Mirror + Sync Control Room (Safe, Rate-Limited, Observable)
+
+You are building an app that mirrors Launch Library 2 (LL2) into our own PostgreSQL and provides a Sync Control Room to observe API usage and progress. Follow these instructions exactly. Do not invent features or change naming. Do not exceed free API limits. Do not perform destructive database operations.
+
+0) Global Requirements
+
+Language/stack: Node.js (TypeScript), Express (API), Postgres (Replit Production DB), React (frontend).
+
+Monorepo layout:
+
+server/ (Express API, ingestion worker, queue)
+
+web/ (React UI for Sync Control Room)
+
+shared/ (types, constants, endpoint enums)
+
+Env/config:
+
+LL2_BASE_URL (default: https://ll.thespacedevs.com/2.3.0)
+
+RATE_WINDOW_LIMIT = 15 (free tier calls/hour)
+
+NEAR_TERM_DAYS = 90 (for refresh window; make configurable)
+
+Safety:
+
+No DROP TABLE, TRUNCATE, or DELETE on core entity tables in any ingestion path.
+
+Schema changes only via explicit migration scripts gated behind a --migrate command.
+
+All HTTP calls to LL2 must go server-side (never from browser).
+
+Attribution: Add a small footer in the UI: “Data from Launch Library 2 / The Space Devs.”
+
+1) Database (Postgres) — Entities & Tables
+
+Create migrations for the following tables (normalized + raw JSONB). Use LL2 IDs as primary keys.
+
+Core reference
+
+agencies (id TEXT PK, name, abbrev, type, country_code, last_updated TIMESTAMPTZ, raw JSONB NOT NULL)
+
+locations (id TEXT PK, name, country_code, total_launch_count INT, last_updated, raw JSONB NOT NULL)
+
+pads (id TEXT PK, name, latitude DOUBLE PRECISION, longitude DOUBLE PRECISION, location_id FK→locations(id), map_url, last_updated, raw JSONB NOT NULL)
+
+launcher_configs (id TEXT PK, full_name, family, variant, manufacturer_id FK→agencies(id), reusable BOOLEAN, last_updated, raw JSONB NOT NULL)
+
+spacecraft_configs (id TEXT PK, name, type, agency_id FK→agencies(id), last_updated, raw JSONB NOT NULL)
+
+Launches
+
+launches (id TEXT PK, name, status_id INT, net TIMESTAMPTZ, last_updated TIMESTAMPTZ, lsp_id FK→agencies(id), rocket_config_id FK→launcher_configs(id), pad_id FK→pads(id), mission_type TEXT, orbit TEXT, webcast_live BOOLEAN, slug TEXT, raw JSONB NOT NULL)
+
+Payload Mass (for analytics)
+
+payload_flights (id TEXT PK, launch_id FK→launches(id), payload_id TEXT, mass_kg DOUBLE PRECISION, orbit TEXT, operator TEXT, raw JSONB NOT NULL)
+
+Junctions (light for MVP)
+
+launch_programs (launch_id FK→launches(id), program_id TEXT, program_name TEXT, PK(launch_id, program_id))
+
+launch_crew (launch_id FK→launches(id), astronaut_id TEXT, role TEXT, PK(launch_id, astronaut_id))
+
+Sync & Observability
+
+api_queue (id UUID PK, endpoint TEXT, request_url TEXT, priority INT, not_before TIMESTAMPTZ, cursor_hint JSONB, status TEXT CHECK(status IN ('queued','running','done','failed','skipped','deferred')), attempts INT DEFAULT 0, last_error TEXT, created_at TIMESTAMPTZ DEFAULT now(), updated_at TIMESTAMPTZ DEFAULT now())
+
+api_call_log (id UUID PK, queue_id UUID FK→api_queue(id), ts_start TIMESTAMPTZ, ts_end TIMESTAMPTZ, method TEXT, url TEXT, http_status INT, bytes_rx INT, retry_in_ms INT, rate_bucket TEXT, result_counts JSONB, error_blob JSONB)
+
+api_rate_state (bucket TEXT PK, window_start TIMESTAMPTZ, calls_in_window INT, window_limit INT, cooldown_until TIMESTAMPTZ)
+
+sync_cursors (stream TEXT PK, cursor JSONB, last_scan_at TIMESTAMPTZ)
+
+ingest_diff_log (id UUID PK, entity TEXT, entity_id TEXT, field TEXT, old_val JSONB, new_val JSONB, changed_at TIMESTAMPTZ DEFAULT now())
+
+Indexes
+
+launches: net, last_updated, lsp_id, orbit, GIN on raw
+
+Reasonable indexes on FKs and api_queue(status, priority, not_before), api_call_log(ts_end)
+
+Roles/Permissions
+
+Create a read-only DB role for the UI/API queries.
+
+Ingestion role may INSERT/UPDATE but not DROP/DELETE core tables.
+
+2) Ingestion Strategy (Server Worker)
+
+Implement a single, rate-aware worker that pulls tasks from api_queue and executes at ~one call every 4–5 minutes with jitter, honoring api_rate_state and never exceeding 15 requests/hour.
+
+Endpoint enums (exact names):
+
+LAUNCHES_UPCOMING
+
+LAUNCHES_RECENT_WINDOW
+
+LAUNCHES_BACKFILL
+
+AGENCIES_HYDRATION
+
+PADS_HYDRATION
+
+LOCATIONS_HYDRATION
+
+LAUNCHER_CONFIGS_HYDRATION
+
+PAYLOAD_FLIGHTS_HYDRATION
+
+Call construction rules
+
+Always include limit=100 when supported.
+
+Prefer mode=list unless a required field is missing; then use mode=normal or mode=detailed for that call only.
+
+Use ordering where useful: ordering=-last_updated for deltas; ordering=net or -net for chronological paging.
+
+Scheduling (fair-share rotation)
+On each tick:
+
+Near-term refresh (LAUNCHES_UPCOMING and LAUNCHES_RECENT_WINDOW):
+
+Window: last NEAR_TERM_DAYS days and all upcoming.
+
+Use ordering=-last_updated and, if supported, a last_updated__gte cutoff to minimize payload.
+
+Backfill (LAUNCHES_BACKFILL):
+
+Walk backward in time using either net__lt windows or following next pagination until earliest data.
+
+Hydration (refs observed in newly fetched launches):
+
+Batch-enqueue unique references for agencies, pads, locations, launcher_configs, and payload_flights.
+
+Never fetch the same reference twice in a short window; dedupe by ID/URL.
+
+Upserts
+
+Upsert by LL2 primary key.
+
+Only update when incoming last_updated (or data content) is newer/different.
+
+For each launch upsert, write diffs into ingest_diff_log for net, status_id, pad_id, rocket_config_id.
+
+Rate limiting & retries
+
+Maintain api_rate_state per bucket (one bucket for LL2 free tier).
+
+If making a call would exceed window_limit, set the task to deferred and not_before to the next safe time, then log.
+
+On 429 or 5xx, backoff exponentially, record retry_in_ms, and re-queue with increased priority (older items first).
+
+Log every attempt in api_call_log with counts, bytes, duration, and next presence.
+
+Cursors
+
+sync_cursors.stream values:
+
+launch_recent (tracks last successful last_updated window scan)
+
+launch_backfill (tracks min_net_seen or last page URL)
+
+hydration_* streams as needed
+
+Update cursors only when progress is made (newer last_updated or deeper net reached).
+
+3) Read-Only API (Express)
+
+Implement endpoints for the UI; they should read from Postgres only (no LL2 calls):
+
+/api/control/queue?status=queued|running|deferred&limit=50 → next tasks with fields: endpoint, label, not_before, priority, request_url, cursor_hint
+
+/api/control/rate → current api_rate_state and computed “resets in HH:MM:ss”
+
+/api/control/calls?since=ISO → last 24h call attempts (status, duration, bytes, items)
+
+/api/control/coverage/launches → coverage by month (loaded vs expected, based on pagination completion)
+
+/api/control/errors → recent failures/backoffs with retry timers
+
+/api/deltas/slips → recent ingest_diff_log where field=net
+
+Control endpoints (write):
+
+/api/control/pause (set maintenance flag that pauses the worker pulling)
+
+/api/control/skip/:queueId (mark queued task as skipped)
+
+/api/control/defer/:queueId?minutes=15 (set not_before)
+
+All write endpoints must be auth-guarded (simple token for MVP).
+
+4) Sync Control Room (React UI)
+
+Build a single-page dashboard with these views (read from the above API):
+
+Live Queue Inspector
+
+Table: endpoint label, key params (parse from request_url), priority, not_before countdown, reason (near-term/backfill/hydration).
+
+Buttons: Pause, Skip, Defer 15m (call control endpoints).
+
+Rate Limit Gauge
+
+Radial progress (calls used / 15) + text “resets in HH:MM:ss”.
+
+Show cooldown badge if cooldown_until is set.
+
+Timeline (last 24h)
+
+Gantt/strip per endpoint row; each call colored by result (2xx/429/5xx).
+
+Hover: URL, duration, items, whether a cursor advanced.
+
+Endpoint Mix & Efficiency
+
+Stacked bars by hour (calls per endpoint).
+
+KPIs: avg items/call (2xx), % calls that advanced a cursor, bytes per item.
+
+Backfill Coverage
+
+Month grid from present backwards; cell color = loaded/estimated completion for that month range. Include remaining pages counter.
+
+Errors & Backoff
+
+Table of recent failures; show retry countdown and reason.
+
+Business Deltas: Slips
+
+Recent net changes with delta days and sparkline per launch.
+
+Footer: “Data from Launch Library 2 / The Space Devs.”
+
+5) Analytics Endpoints (for future charts)
+
+Stub (read-only, fast) endpoints that pre-aggregate in SQL:
+
+/api/analytics/launches/monthly (counts + 12-mo rolling)
+
+/api/analytics/provider/share (launch counts by provider over a window)
+
+/api/analytics/orbit/mix (stacked counts by orbit over time)
+
+/api/analytics/mass/share (provider share of known mass; include coverage%)
+
+Return shapes that are directly chart-ready (no heavy client transforms).
+
+6) Tests & Acceptance
+
+Unit tests for:
+
+Pagination handling (follows next correctly)
+
+Rate-limit window logic (never >15/hr)
+
+Idempotent upserts (no dupes, updates only when newer)
+
+Cursor advancement
+
+Integration test with mocked LL2 responses (success, 429, 5xx).
+
+Acceptance criteria:
+
+After running for one hour, the control room shows ≤15 calls, non-zero queue progress, no schema changes, and at least one backfill page completed.
+
+Pause/Skip/Defer controls work and are reflected in api_queue.
+
+7) Non-Goals (Do NOT do now)
+
+No direct user-facing charts of launches yet.
+
+No public LL2 calls from browser.
+
+No destructive DB ops.
+
+No SSR or auth beyond simple token.
