@@ -1,0 +1,308 @@
+:root {
+  font-family: Inter, system-ui, Avenir, Helvetica, Arial, sans-serif;
+  line-height: 1.5;
+  font-weight: 400;
+
+  color-scheme: light dark;
+  color: rgba(255, 255, 255, 0.87);
+  background-color: #242424;
+
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  display: flex;
+  place-items: center;
+  min-width: 320px;
+  min-height: 100vh;
+}
+
+#root {
+  width: 100%;
+  min-height: 100vh;
+}
+
+.dashboard {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 2rem;
+  text-align: center;
+}
+
+.dashboard-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2rem;
+  margin-bottom: 2rem;
+}
+
+.dashboard-section {
+  background: #1a1a1a;
+  border-radius: 8px;
+  padding: 1.5rem;
+  border: 1px solid #333;
+}
+
+.dashboard-section h2 {
+  margin-top: 0;
+  color: #fff;
+  font-size: 1.25rem;
+  margin-bottom: 1rem;
+}
+
+.queue-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 1rem;
+}
+
+.queue-table th,
+.queue-table td {
+  padding: 0.5rem;
+  text-align: left;
+  border-bottom: 1px solid #333;
+}
+
+.queue-table th {
+  background: #333;
+  color: #fff;
+  font-weight: 600;
+}
+
+.queue-table td {
+  color: #ccc;
+  font-size: 0.875rem;
+}
+
+.status-badge {
+  padding: 0.25rem 0.5rem;
+  border-radius: 4px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.status-queued {
+  background: #1d4ed8;
+  color: white;
+}
+
+.status-running {
+  background: #059669;
+  color: white;
+}
+
+.status-done {
+  background: #374151;
+  color: #9ca3af;
+}
+
+.status-failed {
+  background: #dc2626;
+  color: white;
+}
+
+.status-deferred {
+  background: #d97706;
+  color: white;
+}
+
+.rate-gauge {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+}
+
+.rate-circle {
+  position: relative;
+  width: 120px;
+  height: 120px;
+}
+
+.rate-circle svg {
+  transform: rotate(-90deg);
+}
+
+.rate-circle-bg {
+  fill: none;
+  stroke: #333;
+  stroke-width: 8;
+}
+
+.rate-circle-progress {
+  fill: none;
+  stroke: #059669;
+  stroke-width: 8;
+  stroke-linecap: round;
+  transition: stroke-dasharray 0.3s ease;
+}
+
+.rate-text {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  text-align: center;
+}
+
+.rate-number {
+  font-size: 1.5rem;
+  font-weight: bold;
+  color: #fff;
+}
+
+.rate-label {
+  font-size: 0.75rem;
+  color: #9ca3af;
+}
+
+.rate-reset {
+  color: #9ca3af;
+  font-size: 0.875rem;
+}
+
+.control-buttons {
+  display: flex;
+  gap: 0.5rem;
+  justify-content: center;
+  margin-top: 1rem;
+}
+
+.btn {
+  padding: 0.5rem 1rem;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 0.875rem;
+  font-weight: 500;
+  transition: opacity 0.2s;
+}
+
+.btn:hover {
+  opacity: 0.8;
+}
+
+.btn-primary {
+  background: #2563eb;
+  color: white;
+}
+
+.btn-warning {
+  background: #d97706;
+  color: white;
+}
+
+.btn-danger {
+  background: #dc2626;
+  color: white;
+}
+
+.btn-small {
+  padding: 0.25rem 0.5rem;
+  font-size: 0.75rem;
+}
+
+.timeline {
+  margin-top: 1rem;
+}
+
+.timeline-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+  padding: 0.5rem;
+  background: #2a2a2a;
+  border-radius: 4px;
+}
+
+.timeline-label {
+  width: 120px;
+  font-size: 0.75rem;
+  color: #9ca3af;
+  text-align: left;
+}
+
+.timeline-bar {
+  flex: 1;
+  height: 20px;
+  background: #333;
+  border-radius: 2px;
+  position: relative;
+}
+
+.timeline-call {
+  position: absolute;
+  height: 100%;
+  border-radius: 2px;
+  cursor: pointer;
+  transition: opacity 0.2s;
+}
+
+.timeline-call:hover {
+  opacity: 0.8;
+}
+
+.call-success {
+  background: #059669;
+}
+
+.call-error {
+  background: #dc2626;
+}
+
+.call-rate-limit {
+  background: #d97706;
+}
+
+.errors-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 1rem;
+}
+
+.errors-table th,
+.errors-table td {
+  padding: 0.5rem;
+  text-align: left;
+  border-bottom: 1px solid #333;
+}
+
+.errors-table th {
+  background: #333;
+  color: #fff;
+  font-weight: 600;
+}
+
+.errors-table td {
+  color: #ccc;
+  font-size: 0.875rem;
+}
+
+.footer {
+  margin-top: 3rem;
+  padding-top: 2rem;
+  border-top: 1px solid #333;
+  color: #9ca3af;
+  font-size: 0.875rem;
+}
+
+.loading {
+  color: #9ca3af;
+  font-style: italic;
+}
+
+.error {
+  color: #dc2626;
+  font-size: 0.875rem;
+  margin-top: 0.5rem;
+}

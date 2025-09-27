@@ -4,6 +4,7 @@ import helmet from 'helmet';
 import { controlRoutes } from './routes/control';
 import { analyticsRoutes } from './routes/analytics';
 import { deltaRoutes } from './routes/deltas';
+import './worker'; // Start the ingestion worker
 
 const app = express();
 const PORT = process.env.PORT || 3001;
