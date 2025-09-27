@@ -1,5 +1,5 @@
 import { pgTable, text, integer, doublePrecision, boolean, timestamp, jsonb, uuid, primaryKey, foreignKey, index } from 'drizzle-orm/pg-core';
-import { relations } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 
 // Core reference tables
 
@@ -174,6 +174,7 @@ export const apiQueue = pgTable('api_queue', {
   statusIdx: index('api_queue_status_idx').on(table.status),
   priorityIdx: index('api_queue_priority_idx').on(table.priority),
   notBeforeIdx: index('api_queue_not_before_idx').on(table.notBefore),
+  uniqueActiveTaskIdx: index('api_queue_unique_active_task_idx').on(table.endpoint, table.requestUrl),
 }));
 
 export const apiCallLog = pgTable('api_call_log', {

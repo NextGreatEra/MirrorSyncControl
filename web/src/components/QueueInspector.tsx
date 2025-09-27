@@ -26,6 +26,14 @@ const QueueInspector = () => {
 
   const controlAction = async (action: string, queueId?: string) => {
     try {
+      // For security, control actions are disabled in this demo
+      // In production, implement proper authentication flow
+      setError('Control actions disabled - configure CONTROL_TOKEN on server and implement secure auth flow');
+      return;
+      
+      // Production code would look like:
+      /*
+      const token = await getControlToken(); // From secure session
       const url = queueId 
         ? `/api/control/${action}/${queueId}`
         : `/api/control/${action}`
@@ -33,7 +41,7 @@ const QueueInspector = () => {
       const response = await fetch(url, {
         method: 'POST',
         headers: {
-          'Authorization': `Bearer ${process.env.CONTROL_TOKEN || 'dev-token'}`,
+          'Authorization': `Bearer ${token}`,
           'Content-Type': 'application/json',
         },
       })
@@ -48,6 +56,7 @@ const QueueInspector = () => {
       
       // Refresh queue after action
       setTimeout(fetchQueue, 1000)
+      */
     } catch (err) {
       setError(err instanceof Error ? err.message : `Failed to ${action}`)
     }

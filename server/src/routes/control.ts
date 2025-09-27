@@ -8,10 +8,17 @@ export const controlRoutes = express.Router();
 
 // Simple auth middleware for control endpoints
 const authMiddleware = (req: express.Request, res: express.Response, next: express.NextFunction) => {
-  const token = req.headers.authorization?.replace('Bearer ', '');
-  const controlToken = process.env.CONTROL_TOKEN || 'dev-token';
+  const authHeader = req.headers.authorization;
+  const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : authHeader;
+  const controlToken = process.env.CONTROL_TOKEN;
   
-  if (token !== controlToken) {
+  if (!controlToken) {
+    console.error('CONTROL_TOKEN environment variable not set');
+    return res.status(500).json({ error: 'Server configuration error' });
+  }
+  
+  if (!token || token !== controlToken) {
+    console.log('Auth failed: invalid or missing control token');
     return res.status(401).json({ error: 'Unauthorized' });
   }
   next();
@@ -219,15 +226,41 @@ controlRoutes.get('/errors', async (req, res) => {
   }
 });
 
+// Maintenance state
+let isWorkerPaused = false;
+
 // POST /api/control/pause - Pause the worker
 controlRoutes.post('/pause', authMiddleware, async (req, res) => {
   try {
-    // In a real implementation, this would set a maintenance flag
-    // For now, return success
+    isWorkerPaused = true;
     res.json({ success: true, message: 'Worker paused' });
   } catch (error) {
     console.error('Error pausing worker:', error);
     res.status(500).json({ error: 'Failed to pause worker' });
+  }
+});
+
+// POST /api/control/resume - Resume the worker
+controlRoutes.post('/resume', authMiddleware, async (req, res) => {
+  try {
+    isWorkerPaused = false;
+    res.json({ success: true, message: 'Worker resumed' });
+  } catch (error) {
+    console.error('Error resuming worker:', error);
+    res.status(500).json({ error: 'Failed to resume worker' });
+  }
+});
+
+// GET /api/control/status - Get worker status
+controlRoutes.get('/status', async (req, res) => {
+  try {
+    res.json({ 
+      paused: isWorkerPaused,
+      timestamp: new Date().toISOString()
+    });
+  } catch (error) {
+    console.error('Error getting status:', error);
+    res.status(500).json({ error: 'Failed to get status' });
   }
 });
 
@@ -236,13 +269,21 @@ controlRoutes.post('/skip/:queueId', authMiddleware, async (req, res) => {
   try {
     const { queueId } = req.params;
 
-    await db
+    const result = await db
       .update(apiQueue)
       .set({ 
         status: QueueStatus.SKIPPED,
         updatedAt: new Date(),
       })
-      .where(eq(apiQueue.id, queueId));
+      .where(and(
+        eq(apiQueue.id, queueId),
+        eq(apiQueue.status, QueueStatus.QUEUED)
+      ))
+      .returning();
+
+    if (result.length === 0) {
+      return res.status(404).json({ error: 'Task not found or not queued' });
+    }
 
     res.json({ success: true, message: 'Task skipped' });
   } catch (error) {
@@ -259,14 +300,22 @@ controlRoutes.post('/defer/:queueId', authMiddleware, async (req, res) => {
     
     const notBefore = new Date(Date.now() + minutes * 60 * 1000);
 
-    await db
+    const result = await db
       .update(apiQueue)
       .set({ 
         status: QueueStatus.DEFERRED,
         notBefore,
         updatedAt: new Date(),
       })
-      .where(eq(apiQueue.id, queueId));
+      .where(and(
+        eq(apiQueue.id, queueId),
+        eq(apiQueue.status, QueueStatus.QUEUED)
+      ))
+      .returning();
+
+    if (result.length === 0) {
+      return res.status(404).json({ error: 'Task not found or not queued' });
+    }
 
     res.json({ success: true, message: `Task deferred for ${minutes} minutes` });
   } catch (error) {
@@ -274,6 +323,9 @@ controlRoutes.post('/defer/:queueId', authMiddleware, async (req, res) => {
     res.status(500).json({ error: 'Failed to defer task' });
   }
 });
+
+// Export pause status checker for worker
+export const isWorkerPausedByControl = () => isWorkerPaused;
 
 // Helper functions
 function generateQueueLabel(endpoint: string | null, requestUrl: string | null): string {

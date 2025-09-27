@@ -25,6 +25,7 @@ import {
 } from '../../../shared/src/constants';
 import type { LL2Response, QueueTask, RateLimitState, CallResult } from '../../../shared/src/types';
 import { eq, desc, and, lt, isNull, or, sql } from 'drizzle-orm';
+import { isWorkerPausedByControl } from '../routes/control';
 
 export class IngestionWorker {
   private isRunning = false;
@@ -91,7 +92,7 @@ export class IngestionWorker {
   private async workerLoop() {
     while (this.isRunning) {
       try {
-        if (this.isPaused) {
+        if (this.isPaused || isWorkerPausedByControl()) {
           await this.sleep(10000); // Wait 10 seconds when paused
           continue;
         }
@@ -133,7 +134,10 @@ export class IngestionWorker {
       })
       .from(apiQueue)
       .where(and(
-        eq(apiQueue.status, QueueStatus.QUEUED),
+        or(
+          eq(apiQueue.status, QueueStatus.QUEUED),
+          eq(apiQueue.status, QueueStatus.DEFERRED)
+        ),
         or(
           isNull(apiQueue.notBefore),
           lt(apiQueue.notBefore, now)
@@ -157,23 +161,39 @@ export class IngestionWorker {
   }
 
   private async processTask(task: QueueTask): Promise<void> {
-    // Check rate limits
-    const canMakeCall = await this.checkRateLimit();
-    if (!canMakeCall) {
-      // Defer task until rate limit resets
-      const nextWindow = await this.getNextRateLimitWindow();
-      await this.deferTask(task.id, nextWindow);
-      return;
-    }
-
-    // Mark task as running
-    await db
+    // First, atomically claim task to prevent duplicate processing
+    const claimedTask = await db
       .update(apiQueue)
       .set({ 
         status: QueueStatus.RUNNING,
         updatedAt: new Date(),
       })
-      .where(eq(apiQueue.id, task.id));
+      .where(and(
+        eq(apiQueue.id, task.id),
+        or(
+          eq(apiQueue.status, QueueStatus.QUEUED),
+          eq(apiQueue.status, QueueStatus.DEFERRED)
+        ),
+        or(
+          isNull(apiQueue.notBefore),
+          lt(apiQueue.notBefore, new Date())
+        )
+      ))
+      .returning();
+
+    if (claimedTask.length === 0) {
+      console.log(`Task ${task.id} already claimed by another worker`);
+      return; // Task was claimed by another worker
+    }
+
+    // Now reserve a rate limit token
+    const tokenReserved = await this.reserveRateToken();
+    if (!tokenReserved) {
+      // Rate limit exceeded - revert task to deferred and set next window
+      const nextWindow = await this.getNextRateLimitWindow();
+      await this.deferTask(task.id, nextWindow);
+      return;
+    }
 
     const callStart = new Date();
     let result: CallResult;
@@ -215,7 +235,7 @@ export class IngestionWorker {
       await this.handleTaskFailure(task, result);
     }
 
-    // Log the call attempt
+    // Log the call attempt (token already reserved)
     await this.logApiCall(task, callStart, new Date(), result);
   }
 
@@ -339,54 +359,93 @@ export class IngestionWorker {
     }
   }
 
-  private async checkRateLimit(): Promise<boolean> {
-    const now = new Date();
-    const windowDuration = 60 * 60 * 1000; // 1 hour
+  private async reserveRateToken(): Promise<boolean> {
+    const nowMs = Date.now();
+    const windowDurationMs = 60 * 60 * 1000; // 1 hour
 
-    const [rateState] = await db
-      .select()
-      .from(apiRateState)
-      .where(eq(apiRateState.bucket, this.rateBucket))
-      .limit(1);
-
-    if (!rateState) return false;
-
-    // Check if we're in cooldown
-    if (rateState.cooldownUntil && now < rateState.cooldownUntil) {
-      return false;
-    }
-
-    // Check if window has expired
-    const windowStart = rateState.windowStart || now;
-    const windowAge = now.getTime() - windowStart.getTime();
-    
-    if (windowAge >= windowDuration) {
-      // Reset window
-      await db
+    try {
+      // Try to reset window if expired (atomic)
+      const windowEndMs = nowMs + windowDurationMs;
+      const resetResult = await db
         .update(apiRateState)
         .set({
-          windowStart: now,
-          callsInWindow: 0,
+          windowStart: new Date(nowMs),
+          callsInWindow: 1,
           cooldownUntil: null,
         })
-        .where(eq(apiRateState.bucket, this.rateBucket));
-      
-      return true;
+        .where(and(
+          eq(apiRateState.bucket, this.rateBucket),
+          sql`${nowMs} >= (EXTRACT(EPOCH FROM ${apiRateState.windowStart}) * 1000 + ${windowDurationMs})`
+        ))
+        .returning();
+
+      if (resetResult.length > 0) {
+        console.log('Rate limit window reset, token reserved: 1/15');
+        return true;
+      }
+
+      // Try to reserve token in current window (atomic)
+      const result = await db
+        .update(apiRateState)
+        .set({
+          callsInWindow: sql`${apiRateState.callsInWindow} + 1`,
+        })
+        .where(and(
+          eq(apiRateState.bucket, this.rateBucket),
+          lt(apiRateState.callsInWindow, RATE_WINDOW_LIMIT),
+          or(
+            isNull(apiRateState.cooldownUntil),
+            lt(apiRateState.cooldownUntil, new Date(nowMs))
+          ),
+          sql`${nowMs} < (EXTRACT(EPOCH FROM ${apiRateState.windowStart}) * 1000 + ${windowDurationMs})`
+        ))
+        .returning();
+
+      if (result.length > 0) {
+        console.log(`Token reserved: ${result[0].callsInWindow}/${RATE_WINDOW_LIMIT}`);
+        return true;
+      }
+
+      // Check current state to set cooldown if needed
+      const [state] = await db
+        .select()
+        .from(apiRateState)
+        .where(eq(apiRateState.bucket, this.rateBucket))
+        .limit(1);
+
+      if (!state) {
+        // Initialize if doesn't exist
+        await db.insert(apiRateState).values({
+          bucket: this.rateBucket,
+          windowStart: new Date(nowMs),
+          callsInWindow: 1,
+          windowLimit: RATE_WINDOW_LIMIT,
+          cooldownUntil: null,
+        });
+        console.log('Rate limit initialized, token reserved: 1/15');
+        return true;
+      }
+
+      // Set cooldown if at limit and not already set
+      if (state.callsInWindow >= RATE_WINDOW_LIMIT && (!state.cooldownUntil || state.cooldownUntil <= new Date(nowMs))) {
+        const nextWindowStart = (state.windowStart || new Date(nowMs)).getTime() + windowDurationMs;
+        await db
+          .update(apiRateState)
+          .set({ cooldownUntil: new Date(nextWindowStart) })
+          .where(eq(apiRateState.bucket, this.rateBucket));
+      }
+
+      console.log('Rate limit exceeded or cooldown active');
+      return false;
+
+    } catch (error) {
+      console.error('Rate limit reservation failed:', error);
+      return false;
     }
-
-    // Check if we've exceeded the limit
-    const callsInWindow = rateState.callsInWindow || 0;
-    return callsInWindow < rateState.windowLimit;
   }
 
-  private async incrementRateLimit(): Promise<void> {
-    await db
-      .update(apiRateState)
-      .set({
-        callsInWindow: sql`${apiRateState.callsInWindow} + 1`,
-      })
-      .where(eq(apiRateState.bucket, this.rateBucket));
-  }
+  // Remove this method - token reservation is now atomic
+  // private async incrementRateLimit(): Promise<void> { ... }
 
   private async getNextRateLimitWindow(): Promise<Date> {
     const [rateState] = await db
@@ -414,6 +473,8 @@ export class IngestionWorker {
         updatedAt: new Date(),
       })
       .where(eq(apiQueue.id, taskId));
+      
+    console.log(`Task ${taskId} deferred until ${notBefore.toISOString()}`);
   }
 
   private async logApiCall(
@@ -439,10 +500,7 @@ export class IngestionWorker {
       errorBlob: result.error ? { error: result.error } : null,
     });
 
-    // Update rate limit counter on successful calls
-    if (result.success) {
-      await this.incrementRateLimit();
-    }
+    // Token was already reserved atomically, no need to increment
   }
 
   private async populateInitialQueue(): Promise<void> {
@@ -510,7 +568,7 @@ export class IngestionWorker {
     backfill?: boolean;
     offset?: number;
   }): string {
-    const baseUrl = `${LL2_BASE_URL}/launch/`;
+    const baseUrl = `${LL2_BASE_URL}/launch`;
     const params = new URLSearchParams();
     
     params.set('limit', LL2_DEFAULT_LIMIT.toString());
@@ -543,29 +601,27 @@ export class IngestionWorker {
     priority: number,
     cursorHint?: Record<string, any>
   ): Promise<void> {
-    // Check if similar task already exists
-    const existing = await db
-      .select()
-      .from(apiQueue)
-      .where(and(
-        eq(apiQueue.endpoint, endpoint),
-        eq(apiQueue.requestUrl, requestUrl),
-        eq(apiQueue.status, QueueStatus.QUEUED)
-      ))
-      .limit(1);
-
-    if (existing.length > 0) {
-      return; // Don't duplicate tasks
+    const taskKey = `${endpoint}:${requestUrl}`;
+    
+    try {
+      // Use INSERT with conflict resolution for true de-duplication
+      await db.insert(apiQueue).values({
+        endpoint,
+        requestUrl,
+        priority,
+        cursorHint: cursorHint || null,
+        status: QueueStatus.QUEUED,
+        attempts: 0,
+      });
+      console.log(`Task enqueued: ${endpoint}`);
+    } catch (error) {
+      // Check if it's a constraint violation (duplicate)
+      if (error instanceof Error && error.message.includes('unique') || error.message.includes('constraint')) {
+        console.log(`Task already exists: ${endpoint} ${requestUrl}`);
+      } else {
+        console.error(`Task insertion error: ${error}`);
+      }
     }
-
-    await db.insert(apiQueue).values({
-      endpoint,
-      requestUrl,
-      priority,
-      cursorHint: cursorHint || null,
-      status: QueueStatus.QUEUED,
-      attempts: 0,
-    });
   }
 
   private sleep(ms: number): Promise<void> {
