@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import type { SlipInfo } from '@shared/types'
+import { API_BASE_URL } from '../api/config'
 
 const SlipsPanel = () => {
   const [slips, setSlips] = useState<SlipInfo[]>([])
@@ -9,7 +10,7 @@ const SlipsPanel = () => {
   const fetchSlips = async () => {
     try {
       setLoading(true)
-      const response = await fetch('/api/deltas/slips')
+      const response = await fetch(`${API_BASE_URL}/api/deltas/slips`)
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`)
       }

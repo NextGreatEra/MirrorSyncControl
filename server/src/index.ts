@@ -31,8 +31,12 @@ app.use('/api/control', controlRoutes);
 app.use('/api/analytics', analyticsRoutes);
 app.use('/api/deltas', deltaRoutes);
 
-// Health check endpoint
+// Health check endpoints
 app.get('/health', (req, res) => {
+  res.json({ status: 'ok', timestamp: new Date().toISOString() });
+});
+
+app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 

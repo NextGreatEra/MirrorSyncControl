@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import type { ErrorInfo } from '@shared/types'
+import { API_BASE_URL } from '../api/config'
 
 const ErrorsPanel = () => {
   const [errors, setErrors] = useState<ErrorInfo[]>([])
@@ -9,7 +10,7 @@ const ErrorsPanel = () => {
   const fetchErrors = async () => {
     try {
       setLoading(true)
-      const response = await fetch('/api/control/errors')
+      const response = await fetch(`${API_BASE_URL}/api/control/errors`)
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`)
       }

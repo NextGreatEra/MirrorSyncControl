@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import type { RateInfo } from '@shared/types'
+import { API_BASE_URL } from '../api/config'
 
 const RateGauge = () => {
   const [rateInfo, setRateInfo] = useState<RateInfo | null>(null)
@@ -9,7 +10,7 @@ const RateGauge = () => {
   const fetchRateInfo = async () => {
     try {
       setLoading(true)
-      const response = await fetch('/api/control/rate')
+      const response = await fetch(`${API_BASE_URL}/api/control/rate`)
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`)
       }

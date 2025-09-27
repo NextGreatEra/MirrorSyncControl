@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import type { CallAttempt } from '@shared/types'
+import { API_BASE_URL } from '../api/config'
 
 const Timeline = () => {
   const [calls, setCalls] = useState<CallAttempt[]>([])
@@ -10,7 +11,7 @@ const Timeline = () => {
     try {
       setLoading(true)
       const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
-      const response = await fetch(`/api/control/calls?since=${since}`)
+      const response = await fetch(`${API_BASE_URL}/api/control/calls?since=${since}`)
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`)
       }

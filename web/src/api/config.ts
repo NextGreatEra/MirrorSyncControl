@@ -1,7 +1,6 @@
 // API configuration
-const API_BASE_URL = window.location.hostname === 'localhost' 
-  ? 'http://localhost:3001'
-  : ''; // Use relative URLs in production
+// With Vite proxy, use relative URLs for all API calls
+const API_BASE_URL = '';
 
 export { API_BASE_URL };
 

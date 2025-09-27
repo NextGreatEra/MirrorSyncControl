@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import type { QueueItem } from '@shared/types'
+import { API_BASE_URL } from '../api/config'
 
 const QueueInspector = () => {
   const [queueItems, setQueueItems] = useState<QueueItem[]>([])
@@ -10,7 +11,7 @@ const QueueInspector = () => {
   const fetchQueue = async () => {
     try {
       setLoading(true)
-      const response = await fetch('/api/control/queue?limit=20')
+      const response = await fetch(`${API_BASE_URL}/api/control/queue?limit=20`)
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`)
       }
@@ -35,8 +36,8 @@ const QueueInspector = () => {
       /*
       const token = await getControlToken(); // From secure session
       const url = queueId 
-        ? `/api/control/${action}/${queueId}`
-        : `/api/control/${action}`
+        ? `${API_BASE_URL}/api/control/${action}/${queueId}`
+        : `${API_BASE_URL}/api/control/${action}`
       
       const response = await fetch(url, {
         method: 'POST',
